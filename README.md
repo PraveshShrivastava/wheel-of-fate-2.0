@@ -46,9 +46,12 @@ There are three sources of art, in this order of quality:
 1. **Your own picture.** On a character's profile press "Use my art" and pick any image file. It is stored in
    this browser only and shown on the card, in the archive and in the arena. "Copy prompt" under the profile
    gives a full description of the character you can paste into any image generator to make that picture.
-2. **AI paintings (optional).** Settings (the gear) accepts an image key from https://enter.pollinations.ai/keys.
-   The key stays in your browser. To use another service, change `portraitRequest` in `js/app.js`.
-   This path could not be tested without a key.
+2. **AI paintings (optional).** Settings (the gear) supports multiple providers:
+   - **ParrotAI (local, free & unlimited):** Uses the integrated Perchance/Chrome proxy in `parrot/app.py`.
+     Install dependencies once with `pip install -r parrot/requirements.txt` (requires Python 3.10+ and Google Chrome),
+     then run `python -u parrot/app.py` (or `start.bat`) and open http://127.0.0.1:8000 (or connect from any local server via `http://127.0.0.1:8000`).
+     Generated PNGs are also saved in `parrot/gens/`.
+   - **AI Horde**, **Puter.js**, and **Pollinations** remain available in Settings (⚙) if you want cloud generation without running the local server.
 3. **The built-in painter (default, offline).** `js/portrait.js` draws an anime-style bust from race, class,
    gender, alignment and seed. `js/visuals.js` paints the backdrop from several attributes together: the
    place comes from the race family and class, the sky, light and particles from the magic affinities
