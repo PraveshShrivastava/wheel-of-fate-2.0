@@ -21,11 +21,8 @@
     get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { if (!this.warned) { this.warned = true; toast('Browser storage is full — export your souls or delete old ones to keep saving.'); } } },
   };
-  const defaultParrotUrl = (location.protocol.startsWith('http') && location.port === '8000') ? location.origin : 'http://127.0.0.1:8000';
-  const settings = Object.assign({ sound: true, ai: true, style: 'painting', provider: 'parrot', parrotUrl: defaultParrotUrl, parrotStyle: 'auto', key: '', defy: false }, store.get('wof.settings', {}));
-  if (!['parrot', 'horde', 'puter', 'pollinations'].includes(settings.provider)) settings.provider = 'parrot';
-  if (!settings.parrotUrl) settings.parrotUrl = defaultParrotUrl;
-  if (!settings.parrotStyle) settings.parrotStyle = 'auto';
+  const settings = Object.assign({ sound: true, ai: true, style: 'painting', provider: 'horde', key: '', defy: false }, store.get('wof.settings', {}));
+  if (!['horde', 'puter', 'pollinations'].includes(settings.provider)) settings.provider = 'horde';
   let archive = store.get('wof.archive', []).filter((c) => { try { F.upgrade(c); return true; } catch (e) { return false; } }); // version-1 saves gain the 2.0 fields here
   const saveArchive = () => { store.set('wof.archive', archive); $('#archiveCount').textContent = archive.length || ''; };
 
@@ -318,33 +315,7 @@
 
   // ---------- AI portrait ----------
   let portraitToken = 0;
-  let portraitAbort = null;
   const blobUrls = new Map();
-  const PARROT_STYLE_MAP = {
-    painting: 'ref:optionKeyName:Fantasy Painting',
-    anime: 'ref:optionKeyName:Painted Anime Plus',
-    realistic: 'ref:optionKeyName:Cinematic',
-    ink: 'ref:optionKeyName:Watercolor',
-    pixel: 'ref:optionKeyName:Pixel Art',
-  };
-  const PARROT_FALLBACK_STYLES = [
-    { value: 'ref:optionKeyName:Painted Anime Plus', text: 'Painted Anime Plus' },
-    { value: 'ref:optionKeyName:Painted Anime', text: 'Painted Anime' },
-    { value: 'ref:optionKeyName:Fantasy Painting', text: 'Fantasy Painting' },
-    { value: 'ref:optionKeyName:Fantasy Portrait', text: 'Fantasy Portrait' },
-    { value: 'ref:optionKeyName:Anime', text: 'Anime' },
-    { value: 'ref:optionKeyName:Cinematic', text: 'Cinematic' },
-    { value: 'ref:optionKeyName:Digital Painting', text: 'Digital Painting' },
-    { value: 'ref:optionKeyName:Concept Art', text: 'Concept Art' },
-    { value: 'ref:optionKeyName:Painterly', text: 'Painterly' },
-    { value: 'ref:optionKeyName:Oil Painting', text: 'Oil Painting' },
-    { value: 'ref:optionKeyName:Watercolor', text: 'Watercolor' },
-    { value: 'ref:optionKeyName:Studio Ghibli', text: 'Studio Ghibli' },
-    { value: 'ref:optionKeyName:League of Legends', text: 'League of Legends' },
-    { value: 'ref:optionKeyName:Pixel Art', text: 'Pixel Art' },
-    { value: 'ref:optionKeyName:Manga', text: 'Manga' },
-    { value: 'ref:optionKeyName:Realistic images', text: 'Realistic images' },
-  ];
   async function cachedUrl(id) {
     if (blobUrls.has(id)) return blobUrls.get(id);
     const blob = await Portraits.get(id);
@@ -450,115 +421,7 @@
       await cacheAndShow(c, blob, my, show, say, 'Portrait painted by Puter.js.');
     } catch (e) { say('Puter.js could not paint this time. Press “New look” or switch provider in Settings (⚙).'); }
   }
-  async function paintParrot(c, my, show, say) {
-    const baseUrl = (settings.parrotUrl || defaultParrotUrl).replace(/\/+$/, '');
-    const ctrl = new AbortController();
-    portraitAbort = ctrl;
-    try {
-      say('Connecting to ParrotAI…', true);
-      let status;
-      try {
-        const res = await fetch(`${baseUrl}/api/status`, { signal: ctrl.signal });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        status = await res.json();
-      } catch (e) {
-        if (e.name === 'AbortError' || my !== portraitToken) return;
-        say(`ParrotAI server is offline (${baseUrl}) — run python parrot/app.py or switch provider in Settings (⚙).`);
-        return;
-      }
-      if (status.error) { say(`ParrotAI failed to start: ${status.error}`); return; }
-      if (!status.ready) {
-        for (let i = 0; i < 30; i++) {
-          if (my !== portraitToken || ctrl.signal.aborted) return;
-          say('ParrotAI is warming up background Chrome…', true);
-          await sleep(1500);
-          try {
-            const stRes = await fetch(`${baseUrl}/api/status`, { signal: ctrl.signal });
-            if (stRes.ok) {
-              const st = await stRes.json();
-              if (st.error) { say(`ParrotAI failed to start: ${st.error}`); return; }
-              if (st.ready) { status.ready = true; break; }
-            }
-          } catch (e) {
-            if (e.name === 'AbortError') return;
-          }
-        }
-        if (!status.ready) {
-          if (my === portraitToken) say('ParrotAI is still warming up — press “New look” in a moment.');
-          return;
-        }
-      }
-      if (my !== portraitToken) return;
-      const chosenStyle = (settings.parrotStyle && settings.parrotStyle !== 'auto')
-        ? settings.parrotStyle
-        : (PARROT_STYLE_MAP[settings.style] || 'ref:optionKeyName:Painted Anime Plus');
-      const cleanPrompt = prompt2(c).replace(/,\s*no text,\s*no watermark/gi, '');
-      say('Sending prompt to ParrotAI…', true);
-      const res = await fetch(`${baseUrl}/api/generate/stream`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: ctrl.signal,
-        body: JSON.stringify({
-          prompt: cleanPrompt,
-          negative_prompt: 'text, watermark, signature, logo, blurry, low quality, deformed anatomy, extra fingers, missing fingers, extra limbs, bad proportions, duplicate, cropped',
-          aspect_ratio: '512x768',
-          style: chosenStyle,
-          style_mix: 'ref:optionKeyName:Not Mix',
-          guidance_scale: 7,
-          seed: String(c.seed || ''),
-          num_images: 1,
-          save_local: true,
-        }),
-      });
-      if (!res.ok) {
-        let detail = `ParrotAI returned ${res.status}`;
-        try { const err = await res.json(); if (err && err.detail) detail = err.detail; } catch (e) { /* ignore */ }
-        say(detail);
-        return;
-      }
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let buffer = '', currentEvent = null, gotImage = false, errMsg = '';
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        if (my !== portraitToken) { try { reader.cancel(); } catch (e) { /* ignore */ } return; }
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split(/\r?\n/);
-        buffer = lines.pop();
-        for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line) continue;
-          if (line.startsWith('event:')) {
-            currentEvent = line.slice(6).trim();
-          } else if (line.startsWith('data:') && currentEvent) {
-            try {
-              const data = JSON.parse(line.slice(5).trim());
-              if (currentEvent === 'stage' && data && data.text && my === portraitToken) {
-                say(data.text, true);
-              } else if (currentEvent === 'image' && data && data.b64) {
-                gotImage = true;
-                await cacheAndShow(c, b64ToBlob(data.b64, 'image/png'), my, show, say, 'Portrait painted by ParrotAI.');
-              } else if (currentEvent === 'error') {
-                errMsg = typeof data === 'string' ? data : 'ParrotAI returned an error.';
-              }
-            } catch (e) { /* ignore malformed SSE chunk */ }
-            currentEvent = null;
-          }
-        }
-      }
-      if (!gotImage && my === portraitToken) {
-        say(errMsg || 'ParrotAI did not return an image. Press “New look” to try again.');
-      }
-    } catch (e) {
-      if (e.name === 'AbortError' || my !== portraitToken) return;
-      say('ParrotAI stream failed. Check that python parrot/app.py is running or switch provider in Settings (⚙).');
-    } finally {
-      if (portraitAbort === ctrl) portraitAbort = null;
-    }
-  }
   async function summon(c, fresh) {
-    if (portraitAbort) { portraitAbort.abort(); portraitAbort = null; }
     const my = ++portraitToken, img = $('#portrait'), status = $('#portraitStatus');
     const say = (t, busy) => { if (my === portraitToken && status) { status.textContent = t; status.classList.toggle('busy', !!busy); } };
     const show = (url) => { if (my !== portraitToken) return; img.onload = () => img.classList.add('show'); img.src = url; };
@@ -566,7 +429,6 @@
     const have = await cachedUrl(c.id);
     if (have) { show(have); say(c.ownArt ? 'Showing the artwork you added. “New look” removes it.' : 'Portrait painted by AI.'); return; }
     if (!settings.ai) { say('Painted by the fate engine. AI portraits are switched off in Settings.'); return; }
-    if (settings.provider === 'parrot') return paintParrot(c, my, show, say);
     if (settings.provider === 'puter') return paintPuter(c, my, show, say);
     if (settings.provider === 'pollinations') return paintPollinations(c, my, show, say);
     return paintHorde(c, my, show, say);
@@ -1058,68 +920,22 @@
 
   const dlg = $('#settings');
   const syncSound = () => { $('#soundBtn').textContent = settings.sound ? '🔊' : '🔇'; };
-  const syncParrotUi = async () => {
-    const baseUrl = ($('#setParrotUrl').value.trim() || defaultParrotUrl).replace(/\/+$/, '');
-    const hint = $('#parrotStatusHint');
-    const sel = $('#setParrotStyle');
-    const chosen = sel.value || settings.parrotStyle || 'auto';
-    hint.textContent = 'Checking server…';
-    hint.className = 'warn';
-    let styles = PARROT_FALLBACK_STYLES;
-    try {
-      const res = await fetchWithTimeout(`${baseUrl}/api/status`, {}, 2500);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const st = await res.json();
-      if (st.error) {
-        hint.textContent = `● Error: ${st.error}`;
-        hint.className = 'err';
-      } else if (st.ready) {
-        hint.textContent = '● Connected & ready';
-        hint.className = 'ok';
-      } else {
-        hint.textContent = '◐ Connected — warming up Chrome…';
-        hint.className = 'warn';
-      }
-      const stRes = await fetchWithTimeout(`${baseUrl}/api/styles`, {}, 2500);
-      if (stRes.ok) {
-        const list = await stRes.json();
-        if (Array.isArray(list) && list.length) styles = list;
-      }
-    } catch (e) {
-      hint.textContent = '○ Offline — start with: python parrot/app.py';
-      hint.className = 'err';
-    }
-    if (chosen !== 'auto' && !styles.some((s) => s.value === chosen)) {
-      styles = [{ value: chosen, text: chosen.replace(/^ref:optionKeyName:/, '') }, ...styles];
-    }
-    sel.innerHTML = '<option value="auto">Auto (match Portrait style above)</option>' +
-      styles.map((s) => `<option value="${esc(s.value)}">${esc(s.text)}</option>`).join('');
-    sel.value = [...sel.options].some((o) => o.value === chosen) ? chosen : 'auto';
-  };
   const syncProviderUi = () => {
     const p = $('#setProvider').value;
-    $('#setKeyRow').hidden = p === 'puter' || p === 'parrot';
-    $('#setParrotRow').hidden = p !== 'parrot';
+    $('#setKeyRow').hidden = p === 'puter';
     $('#keyHint').innerHTML = p === 'pollinations'
       ? 'Create a key at <a href="https://enter.pollinations.ai/keys" target="_blank" rel="noopener">enter.pollinations.ai/keys</a> or leave blank for the free endpoint. Stored only in this browser.'
       : 'Optional — leave blank to use the free anonymous key, or paste a free <a href="https://aihorde.net/register" target="_blank" rel="noopener">AI Horde</a> key to avoid shared rate limits. Stored only in this browser.';
-    if (p === 'parrot') syncParrotUi();
   };
   $('#setProvider').addEventListener('change', syncProviderUi);
-  $('#setParrotUrl').addEventListener('change', () => { if ($('#setProvider').value === 'parrot') syncParrotUi(); });
   $('#settingsBtn').addEventListener('click', () => {
     $('#setSound').checked = settings.sound; $('#setAi').checked = settings.ai; $('#setStyle').value = settings.style;
-    $('#setProvider').value = ['parrot', 'horde', 'puter', 'pollinations'].includes(settings.provider) ? settings.provider : 'parrot';
-    $('#setParrotUrl').value = settings.parrotUrl || defaultParrotUrl;
-    $('#setParrotStyle').value = settings.parrotStyle || 'auto';
-    $('#setKey').value = settings.key;
+    $('#setProvider').value = ['horde', 'puter', 'pollinations'].includes(settings.provider) ? settings.provider : 'horde'; $('#setKey').value = settings.key;
     syncProviderUi(); dlg.showModal();
   });
   dlg.addEventListener('close', () => {
     settings.sound = $('#setSound').checked; settings.ai = $('#setAi').checked; settings.style = $('#setStyle').value;
     settings.provider = $('#setProvider').value; settings.key = $('#setKey').value.trim();
-    settings.parrotUrl = ($('#setParrotUrl').value.trim() || defaultParrotUrl).replace(/\/+$/, '');
-    settings.parrotStyle = $('#setParrotStyle').value || 'auto';
     store.set('wof.settings', settings); syncSound();
     if (view === 'card' && current) summon(current, false);
   });
