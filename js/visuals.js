@@ -141,9 +141,14 @@
   const W_ = 960, H_ = 400, POS = { a: 230, b: 730 }, FY = 205, PW = 255, PH = 340;
   const MELEE = ['slash', 'thrust', 'smash', 'punch', 'vanish'];
   const DUR = { slash: 620, thrust: 560, smash: 760, punch: 600, vanish: 720, arrow: 640, bullet: 460, bolt: 760, beam: 820, burst: 820, summon: 900, shadow: 860, drain: 820, song: 780, time: 980, gravity: 880, luck: 760, aura: 760 };
-  function Stage(canvas, A, B) {
+  function Stage(canvas, A, B, imgs) {
     this.cv = canvas; canvas.width = W_; canvas.height = H_; this.x = canvas.getContext('2d');
-    this.f = { a: { c: A, img: bare(A, 300), dead: false, shield: 0 }, b: { c: B, img: bare(B, 300), dead: false, shield: 0 } };
+    const ia = imgs && imgs.a && imgs.a.naturalWidth ? imgs.a : null;
+    const ib = imgs && imgs.b && imgs.b.naturalWidth ? imgs.b : null;
+    this.f = {
+      a: { c: A, img: ia || bare(A, 300), custom: !!ia, dead: false, shield: 0 },
+      b: { c: B, img: ib || bare(B, 300), custom: !!ib, dead: false, shield: 0 },
+    };
     this.bg = document.createElement('canvas'); this.bg.width = W_; this.bg.height = H_;
     const g = this.bg.getContext('2d'), sa = F.AFF[A.affinities[0]], sb = F.AFF[B.affinities[0]];
     let gr = g.createLinearGradient(0, 0, W_, 0); gr.addColorStop(0, sa.sky[1]); gr.addColorStop(0.5, '#0a0913'); gr.addColorStop(1, sb.sky[1]); g.fillStyle = gr; g.fillRect(0, 0, W_, H_);
@@ -156,8 +161,21 @@
   Stage.prototype.fighter = function (k, st) {
     const x = this.x, f = this.f[k], px = POS[k] + (st.ox || 0), py = FY + (st.oy || 0) + (f.dead ? 46 : 0);
     x.save(); x.globalAlpha = (st.alpha == null ? 1 : st.alpha) * (f.dead ? 0.4 : 1); if (f.dead) x.filter = 'grayscale(1)';
-    x.translate(px, py); if (k === 'b') x.scale(-1, 1); x.scale(1, st.sy || 1); if (f.dead) x.rotate(0.12);
-    x.drawImage(f.img, -PW / 2, -PH / 2, PW, PH); x.restore();
+    x.translate(px, py); if (k === 'b' && !f.custom) x.scale(-1, 1); x.scale(1, st.sy || 1); if (f.dead) x.rotate(0.12);
+    if (f.custom) {
+      x.save(); x.beginPath(); x.roundRect(-PW / 2, -PH / 2, PW, PH, 16); x.clip();
+      const ir = f.img.naturalWidth / f.img.naturalHeight, dr = PW / PH;
+      let sx = 0, sy = 0, sw = f.img.naturalWidth, sh = f.img.naturalHeight;
+      if (ir > dr) { sw = sh * dr; sx = (f.img.naturalWidth - sw) / 2; } else { sh = sw / dr; sy = (f.img.naturalHeight - sh) / 2; }
+      if (k === 'b') { x.save(); x.scale(-1, 1); x.drawImage(f.img, sx, sy, sw, sh, -PW / 2, -PH / 2, PW, PH); x.restore(); }
+      else x.drawImage(f.img, sx, sy, sw, sh, -PW / 2, -PH / 2, PW, PH);
+      x.restore();
+      x.strokeStyle = rgba(F.AFF[f.c.affinities[0]].color, 0.55); x.lineWidth = 2.5;
+      x.beginPath(); x.roundRect(-PW / 2, -PH / 2, PW, PH, 16); x.stroke();
+    } else {
+      x.drawImage(f.img, -PW / 2, -PH / 2, PW, PH);
+    }
+    x.restore();
     if (st.flash) { x.save(); x.globalCompositeOperation = 'lighter'; const g = x.createRadialGradient(px, py, 10, px, py, 150); g.addColorStop(0, rgba(st.flashCol || '#ffffff', 0.85 * st.flash)); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(px - 160, py - 170, 320, 340); x.restore(); }
     if (f.shield > 0 && !f.dead) { x.save(); x.strokeStyle = rgba('#9be8ff', 0.75); x.fillStyle = rgba('#9be8ff', 0.1); x.lineWidth = 3; x.shadowColor = '#9be8ff'; x.shadowBlur = 16; const d = k === 'a' ? 1 : -1; x.beginPath(); x.ellipse(px + d * 70, py, 34, 150, 0, 0, TAU); x.fill(); x.stroke(); x.restore(); }
   };

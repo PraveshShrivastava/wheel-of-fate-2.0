@@ -712,11 +712,11 @@ Calamity|4|-3|STR+20 MAG+20 HEA-30|Apocalyptic|world-ending evil, burning red ey
     { key: 'C', min: 175, title: 'Veteran', color: '#5fc6e8' },
     { key: 'B', min: 235, title: 'Elite', color: '#5c8dff' },
     { key: 'A', min: 310, title: 'Champion', color: '#b97bff' },
-    { key: 'S', min: 440, title: 'Legend', color: '#ffb52e' },
-    { key: 'SS', min: 640, title: 'Calamity', color: '#ff7a3d' },
-    { key: 'SSS', min: 950, title: 'Demigod', color: '#ff4d6d' },
-    { key: 'EX', min: 1500, title: 'World-Ender', color: '#ff3df2' },
-    { key: 'Ω', min: 3000, title: 'Beyond Fate', color: '#ffffff' },
+    { key: 'S', min: 420, title: 'Legend', color: '#ffb52e' },
+    { key: 'SS', min: 560, title: 'Calamity', color: '#ff7a3d' },
+    { key: 'SSS', min: 740, title: 'Demigod', color: '#ff4d6d' },
+    { key: 'EX', min: 960, title: 'World-Ender', color: '#ff3df2' },
+    { key: 'Ω', min: 1280, title: 'Beyond Fate', color: '#ffffff' },
   ];
 
   const rows = (s) => s.trim().split('\n').map((l) => l.split('|').map((x) => x.trim()));

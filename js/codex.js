@@ -577,6 +577,18 @@ Lich Ascension|dark|undead|The last step away from mortality.
 Limit Release|any|willpower|No form at all; simply more.
 Starlit Mantle|cosmic|star|The night sky, worn like a coat.
 Blood Awakening|any|blood|The bloodline answers at last.
+Chrono-Stasis Form|arcane cosmic mind|time|Stepping half a second outside the river of time.
+Singularity Core|cosmic arcane|gravity|Weight bends inward until nothing near them falls straight.
+Resonant Choir|song|sound|Their voice splits into harmonics that shatter steel and resolve.
+Philosopher's Vessel|craft medic|alchemy|Blood and mercury trade places; every wound transmutes.
+Thread-Master's Frame|rogue stealth mind|puppet|Joints lock to unseen wires, moving faster than muscle allows.
+Kaleidoscope Mirage|stealth mind song|illusion|Three versions of them stand in the same breath; only one bleeds.
+Prism Carapace|guard heavy craft|crystal|Refracting facets grow over the skin, turning spells into rainbows.
+Unsealed Meridian|martial holy|seal|Seven inner locks snap open at once, flooding the body with stored years.
+Plaguebloom Mantle|dark nature medic|poison|Every exhale carries spores that only spare the host.
+Null-Horizon|dark cosmic|void|Edges blur into erasure; attacks vanish an inch before landing.
+Fool's Gambit|rogue trade|luck|Probability tilts absurdly in their favour for sixty heartbeats.
+Solstice Halo|holy rule|sun|A second dawn ignites behind their shoulders, burning away shadow.
 `).map(([name, kits, tag, desc]) => ({ id: slug(name), name, kits: words(kits), tag, desc }));
 
   root.WOF_CODEX = { slug, AFFINITIES, HYBRIDS, ABILITIES, BLOODLINES, KIT, CLASS_PATHS, CAT, RACE_PATHS, SCENES, KIT_SCENE, ROLES, STAT_ROLE, STAT_TWIST, SOURCES, GUILD, RARITY8, THREATS, STYLES,

@@ -10,11 +10,19 @@
   const rng = Math.random;
 
   // ---------- storage ----------
+  let toastEl = null, toastTimer = null;
+  function toast(msg) {
+    if (!toastEl) { toastEl = document.createElement('div'); toastEl.className = 'toast'; toastEl.setAttribute('role', 'status'); document.body.appendChild(toastEl); }
+    toastEl.textContent = msg; toastEl.classList.add('show');
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.classList.remove('show'), 4500);
+  }
   const store = {
+    warned: false,
     get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
-    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* storage full or blocked */ } },
+    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { if (!this.warned) { this.warned = true; toast('Browser storage is full — export your souls or delete old ones to keep saving.'); } } },
   };
-  const settings = Object.assign({ sound: true, ai: true, style: 'painting', key: '', defy: false }, store.get('wof.settings', {}));
+  const settings = Object.assign({ sound: true, ai: true, style: 'painting', provider: 'horde', key: '', defy: false }, store.get('wof.settings', {}));
+  if (!['horde', 'puter', 'pollinations'].includes(settings.provider)) settings.provider = 'horde';
   let archive = store.get('wof.archive', []).filter((c) => { try { F.upgrade(c); return true; } catch (e) { return false; } }); // version-1 saves gain the 2.0 fields here
   const saveArchive = () => { store.set('wof.archive', archive); $('#archiveCount').textContent = archive.length || ''; };
 
@@ -314,10 +322,104 @@
     if (!blob) return null;
     const url = URL.createObjectURL(blob); blobUrls.set(id, url); return url;
   }
+  async function fetchWithTimeout(url, opt, ms) {
+    const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), ms || 25000);
+    try { return await fetch(url, Object.assign({}, opt || {}, { signal: ctrl.signal })); }
+    finally { clearTimeout(timer); }
+  }
+  async function cacheAndShow(c, blob, my, show, say, label) {
+    await Portraits.put(c.id, blob);
+    const old = blobUrls.get(c.id); if (old) URL.revokeObjectURL(old);
+    blobUrls.delete(c.id);
+    if (my !== portraitToken) return;
+    show(await cachedUrl(c.id));
+    say(label || 'Portrait painted by AI.');
+  }
+  function b64ToBlob(b64, mime) {
+    const bin = atob(b64.includes(',') ? b64.split(',')[1] : b64), arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    return new Blob([arr], { type: mime || 'image/png' });
+  }
   function portraitRequest(c) {
     const q = encodeURIComponent(prompt2(c));
     const tail = `width=768&height=1024&seed=${c.seed}&nologo=true`;
-    return [`https://gen.pollinations.ai/image/${q}?${tail}&model=flux`, { headers: { Authorization: 'Bearer ' + settings.key } }];
+    if (settings.key) return [`https://gen.pollinations.ai/image/${q}?${tail}&model=flux`, { headers: { Authorization: 'Bearer ' + settings.key } }];
+    return [`https://image.pollinations.ai/prompt/${q}?${tail}`, {}];
+  }
+  async function paintPollinations(c, my, show, say) {
+    const tries = 4;
+    for (let i = 1; i <= tries; i++) {
+      if (my !== portraitToken) return;
+      say(i === 1 ? 'Fate is painting the portrait…' : `The painter is busy — still in the queue (try ${i} of ${tries})…`, true);
+      try {
+        const [url, opt] = portraitRequest(c);
+        const res = await fetchWithTimeout(url, opt, 35000);
+        if (res.ok && (res.headers.get('content-type') || '').startsWith('image')) {
+          await cacheAndShow(c, await res.blob(), my, show, say, 'Portrait painted by Pollinations.');
+          return;
+        }
+        if (res.status === 401 || res.status === 403) { say('The image service rejected the key — clear it in Settings (⚙) or switch provider.'); return; }
+        if (res.status === 402) { say('The image key has run out of credit — clear it in Settings (⚙) or switch provider.'); return; }
+      } catch (e) { /* offline, timed out, or blocked: retry */ }
+      if (i < tries) await sleep(5000);
+    }
+    say('Pollinations did not answer this time. Press “New look” or switch provider in Settings (⚙).');
+  }
+  async function paintHorde(c, my, show, say) {
+    const api = 'https://aihorde.net/api/v2';
+    const hdr = { 'Content-Type': 'application/json', apikey: settings.key || '0000000000', 'Client-Agent': 'wheel-of-fate:2.0:browser' };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (my !== portraitToken) return;
+      say(attempt ? 'Job expired on AI Horde — retrying…' : 'Sending request to AI Horde…', true);
+      try {
+        const res = await fetchWithTimeout(`${api}/generate/async`, {
+          method: 'POST', headers: hdr,
+          body: JSON.stringify({ prompt: prompt2(c), params: { width: 512, height: 704, steps: 22, n: 1, seed: String(c.seed) }, r2: false, nsfw: false }),
+        }, 20000);
+        if (res.status === 429) { say('AI Horde rate-limited the shared anonymous key — wait a moment or add a free Horde key in Settings (⚙).'); return; }
+        if (!res.ok) { say(`AI Horde returned ${res.status} — try again or switch provider in Settings (⚙).`); return; }
+        const { id } = await res.json();
+        if (!id) { say('AI Horde did not return a job id.'); return; }
+        let expired = false;
+        for (let i = 0; i < 24; i++) {
+          if (my !== portraitToken) return;
+          await sleep(3000);
+          const ck = await fetchWithTimeout(`${api}/generate/check/${id}`, {}, 15000);
+          if (ck.status === 404) { expired = true; break; }
+          if (!ck.ok) continue;
+          const st = await ck.json();
+          if (st.done) break;
+          say(`AI Horde is painting…${st.queue_position ? ` (queue #${st.queue_position}` : ' ('}${st.wait_time ? `${st.queue_position ? ', ' : ''}~${st.wait_time}s)` : ')'}`, true);
+        }
+        if (my !== portraitToken) return;
+        if (expired) continue;
+        const fin = await fetchWithTimeout(`${api}/generate/status/${id}`, {}, 20000);
+        if (fin.status === 404) continue;
+        const data = await fin.json(), gen = data.generations && data.generations[0];
+        if (!gen || !gen.img) { say('AI Horde timed out — press “New look” to try again.'); return; }
+        const blob = gen.img.startsWith('http') ? await (await fetchWithTimeout(gen.img, {}, 25000)).blob() : b64ToBlob(gen.img, 'image/webp');
+        await cacheAndShow(c, blob, my, show, say, 'Portrait painted by AI Horde.');
+        return;
+      } catch (e) { say('Could not reach AI Horde. Check your connection or press “New look”.'); return; }
+    }
+    say('AI Horde dropped the job (404). Press “New look” or switch provider in Settings (⚙).');
+  }
+  async function paintPuter(c, my, show, say) {
+    say('Loading Puter.js browser AI…', true);
+    try {
+      if (!window.puter) {
+        await new Promise((res, rej) => {
+          const s = document.createElement('script'); s.src = 'https://js.puter.com/v2/';
+          s.onload = res; s.onerror = rej; document.head.appendChild(s);
+        });
+      }
+      if (my !== portraitToken) return;
+      say('Puter.js is painting the portrait…', true);
+      const el = await window.puter.ai.txt2img(prompt2(c));
+      if (my !== portraitToken) return;
+      const blob = await (await fetch(el.src)).blob();
+      await cacheAndShow(c, blob, my, show, say, 'Portrait painted by Puter.js.');
+    } catch (e) { say('Puter.js could not paint this time. Press “New look” or switch provider in Settings (⚙).'); }
   }
   async function summon(c, fresh) {
     const my = ++portraitToken, img = $('#portrait'), status = $('#portraitStatus');
@@ -327,25 +429,9 @@
     const have = await cachedUrl(c.id);
     if (have) { show(have); say(c.ownArt ? 'Showing the artwork you added. “New look” removes it.' : 'Portrait painted by AI.'); return; }
     if (!settings.ai) { say('Painted by the fate engine. AI portraits are switched off in Settings.'); return; }
-    if (!settings.key) { say('Painted by the fate engine. “New look” repaints it; “Use my art” shows your own picture instead.'); return; }
-    const tries = 4;
-    for (let i = 1; i <= tries; i++) {
-      if (my !== portraitToken) return;
-      say(i === 1 ? 'Fate is painting the portrait…' : `The painter is busy — still in the queue (try ${i} of ${tries})…`, true);
-      try {
-        const [url, opt] = portraitRequest(c);
-        const res = await fetch(url, opt);
-        if (res.ok && (res.headers.get('content-type') || '').startsWith('image')) {
-          const blob = await res.blob();
-          await Portraits.put(c.id, blob); blobUrls.delete(c.id);
-          show(await cachedUrl(c.id)); say('Portrait painted by AI.'); return;
-        }
-        if (res.status === 401 || res.status === 403) { say('The image service rejected the key — check it in Settings (⚙).'); return; }
-        if (res.status === 402) { say('The image key has run out of credit.'); return; }
-      } catch (e) { /* offline or blocked: retry, then give up below */ }
-      if (i < tries) await sleep(5000);
-    }
-    say('The AI painter did not answer this time. Press “New look” to try again.');
+    if (settings.provider === 'puter') return paintPuter(c, my, show, say);
+    if (settings.provider === 'pollinations') return paintPollinations(c, my, show, say);
+    return paintHorde(c, my, show, say);
   }
 
   // ---------- character card ----------
@@ -410,56 +496,56 @@
         <div class="tabs ptabs" role="tablist">${tabs.map(([k, t]) => `<button role="tab" data-pt="${k}" class="${k === cardTab ? 'on' : ''}">${t}</button>`).join('')}</div>
 
         <div class="pane" data-pane="status">
-          <div class="quad"><div class="panel q" style="--c:${rank.color}"><small>Power rank</small><b>${rank.key}</b><span>${rank.title} · ${c.power.toLocaleString()} power</span></div>
-            <div class="panel q"><small>Guild rank</small><b>${guild.key}</b><span>${guild.name} — ${esc(c.guild.note)}</span></div>
-            <div class="panel q"><small>Threat class</small><b class="word">${c.threat}</b><span>${threat.desc}</span></div>
-            <div class="panel q" style="--c:${r8.color}"><small>Fate rating</small><b class="word">${fate.name}</b><span>${fate.desc}</span></div></div>
+          <div class="quad"><div class="panel q" style="--c:${rank.color}"><small>Power rank</small><b>${rank.key}</b><span>${esc(rank.title)} · ${c.power.toLocaleString()} power</span></div>
+            <div class="panel q"><small>Guild rank</small><b>${esc(guild.key)}</b><span>${esc(guild.name)} — ${esc(c.guild.note)}</span></div>
+            <div class="panel q"><small>Threat class</small><b class="word">${esc(c.threat)}</b><span>${esc(threat.desc)}</span></div>
+            <div class="panel q" style="--c:${r8.color}"><small>Fate rating</small><b class="word">${esc(fate.name)}</b><span>${esc(fate.desc)}</span></div></div>
           <div class="panel stats-box"><canvas id="radar" width="250" height="250"></canvas><div class="bars">${S.map((k) => {
             const d = c.detail[k];
             return `<div class="bar" style="--c:${D.STAT_INFO[k].color}" title="${W.AFFINITY[d.aff].label} by class · base ${Math.max(1, d.race + d.origin)} · job roll ×${d.job.toFixed(2)} (${d.roll})"><span>${D.STAT_INFO[k].icon} ${statName(k)} <span class="aff-dot">${d.aff === 'neutral' ? '' : AFF_MARK[d.aff]}</span></span>
               <div class="track"><div class="fill" data-w="${(100 * Math.log(c.stats[k] + 1) / Math.log(top + 1)).toFixed(1)}"></div></div><b>${c.stats[k]}</b><span class="grade" style="--g:${GRADE_COL[d.grade]}">${d.grade}</span></div>`;
           }).join('')}</div></div>
           <div class="panel kvs">${row('Trained as', `<b>${esc(p.cls.name)}</b> · ${esc(sub.name)} <small>${esc(sub.desc)}</small>`)}${row('Has become', `<b>${esc(c.identity)}</b>${c.offClass ? ` <small>their real strength is ${statName(c.topStat).toLowerCase()}, which the class never trained</small>` : ''}`)}
-            ${row('Combat role', `<b>${cap(c.role)}</b>${c.role2 ? ' / ' + cap(c.role2) : ''} <small>${K.ROLES[c.role]}</small>`)}${row('Power source', `<b>${esc(c.source)}</b> <small>${K.SOURCES[c.source] || ''}</small>`)}
-            ${row('Fighting style', `<b>${style.name}</b> <small>${style.desc}</small>`)}</div>
+            ${row('Combat role', `<b>${cap(c.role)}</b>${c.role2 ? ' / ' + cap(c.role2) : ''} <small>${esc(K.ROLES[c.role])}</small>`)}${row('Power source', `<b>${esc(c.source)}</b> <small>${esc(K.SOURCES[c.source] || '')}</small>`)}
+            ${row('Fighting style', `<b>${esc(style.name)}</b> <small>${esc(style.desc)}</small>`)}</div>
           <div class="duo"><div class="panel mini"><div class="lbl">Strengths</div><ul class="pm plus">${c.strengths.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></div><div class="panel mini"><div class="lbl">Weaknesses and limits</div><ul class="pm minus">${c.weaknesses.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></div></div>
         </div>
 
         <div class="pane" data-pane="skills">
-          <div class="panel kvs">${aff.map((a, i) => row(i ? 'Second affinity' : 'Affinity', `<b style="color:${a.color}">${a.name}</b> <small>${a.desc} Strong against ${a.beats.map((b) => F.AFF[b === 'soul' ? 'spirit' : b].name).join(', ') || 'nothing in particular'}; weak against ${a.loses.map((b) => F.AFF[b === 'soul' ? 'spirit' : b].name).join(', ') || 'nothing in particular'}.</small>`)).join('')}
-            ${c.hybrid ? row('Fused affinity', `<b>${c.hybrid}</b> <small>two affinities in one soul have merged into something new</small>`) : ''}${P.latentMagic ? row('Latent magic', '<b>Unknown</b> <small>the appraisal shows nothing, which is not the same as nothing being there</small>') : ''}</div>
+          <div class="panel kvs">${aff.map((a, i) => row(i ? 'Second affinity' : 'Affinity', `<b style="color:${a.color}">${esc(a.name)}</b> <small>${esc(a.desc)} Strong against ${a.beats.map((b) => F.AFF[b === 'soul' ? 'spirit' : b].name).join(', ') || 'nothing in particular'}; weak against ${a.loses.map((b) => F.AFF[b === 'soul' ? 'spirit' : b].name).join(', ') || 'nothing in particular'}.</small>`)).join('')}
+            ${c.hybrid ? row('Fused affinity', `<b>${esc(c.hybrid)}</b> <small>two affinities in one soul have merged into something new</small>`) : ''}${P.latentMagic ? row('Latent magic', '<b>Unknown</b> <small>the appraisal shows nothing, which is not the same as nothing being there</small>') : ''}</div>
           <div class="lbl">Primary abilities</div><div class="skills">${c.abilities.primary.map((id) => skill(id, 'Primary')).join('')}</div>
           <div class="lbl">Secondary abilities</div><div class="skills">${c.abilities.secondary.map((id) => skill(id, 'Secondary')).join('')}</div>
-          <div class="duo"><div class="panel mini"><div class="lbl">Signature move</div><b>${esc(c.ability)}</b></div><div class="panel mini"><div class="lbl">Transformation</div><b>${form ? form.name : 'None yet'}</b><p class="small">${form ? form.desc : 'No second form has shown itself.'}</p></div></div>
+          <div class="duo"><div class="panel mini"><div class="lbl">Signature move</div><b>${esc(c.ability)}</b></div><div class="panel mini"><div class="lbl">Transformation</div><b>${form ? esc(form.name) : 'None yet'}</b><p class="small">${form ? esc(form.desc) : 'No second form has shown itself.'}</p></div></div>
         </div>
 
         <div class="pane" data-pane="gear">
-          <div class="duo"><div class="panel mini"><div class="lbl">Weapon</div><b>${esc(c.weapon)}</b></div><div class="panel mini"><div class="lbl">Armour · ${armor.weight}</div><b>${armor.name}</b></div></div>
-          <div class="panel relic ${art ? '' : 'none'}"><div class="lbl">Legendary item</div>${art ? `<b>${esc(art.name)}</b> <small>${art.type} · ${WRAR(art.weight).name}</small><p>${cap(art.look)}. ${esc(art.lore)}</p><div class="chips">${modChips(art.bonus)}</div><p class="lim">Price: ${esc(art.cost)}</p>` : '<p>No relic has chosen them yet. Relics find the lucky and the high-ranked more often.</p>'}</div>
-          <div class="duo"><div class="panel mini bless"><div class="lbl">Blessing</div>${bless ? `<b>${bless.name}</b><p class="small">${bless.desc}</p><div class="chips">${modChips(bless.bonus)}</div>` : '<b>None</b>'}</div>
-            <div class="panel mini curse"><div class="lbl">Curse</div>${curse ? `<b>${curse.name}</b><p class="small">${curse.desc}</p><div class="chips">${modChips(curse.bonus)}</div>` : '<b>None</b>'}</div></div>
-          <div class="panel kvs">${row('Bloodline', `<b>${bl.name}</b> <small>${bl.desc}</small>${Object.keys(bl.bonus).length ? `<div class="chips">${modChips(bl.bonus)}</div>` : ''}`)}${row('Former trade', `<b>${pro.name}</b> <small>${pro.desc}</small>`)}</div>
+          <div class="duo"><div class="panel mini"><div class="lbl">Weapon</div><b>${esc(c.weapon)}</b></div><div class="panel mini"><div class="lbl">Armour · ${esc(armor.weight)}</div><b>${esc(armor.name)}</b></div></div>
+          <div class="panel relic ${art ? '' : 'none'}"><div class="lbl">Legendary item</div>${art ? `<b>${esc(art.name)}</b> <small>${esc(art.type)} · ${WRAR(art.weight).name}</small><p>${esc(cap(art.look))}. ${esc(art.lore)}</p><div class="chips">${modChips(art.bonus)}</div><p class="lim">Price: ${esc(art.cost)}</p>` : '<p>No relic has chosen them yet. Relics find the lucky and the high-ranked more often.</p>'}</div>
+          <div class="duo"><div class="panel mini bless"><div class="lbl">Blessing</div>${bless ? `<b>${esc(bless.name)}</b><p class="small">${esc(bless.desc)}</p><div class="chips">${modChips(bless.bonus)}</div>` : '<b>None</b>'}</div>
+            <div class="panel mini curse"><div class="lbl">Curse</div>${curse ? `<b>${esc(curse.name)}</b><p class="small">${esc(curse.desc)}</p><div class="chips">${modChips(curse.bonus)}</div>` : '<b>None</b>'}</div></div>
+          <div class="panel kvs">${row('Bloodline', `<b>${esc(bl.name)}</b> <small>${esc(bl.desc)}</small>${Object.keys(bl.bonus).length ? `<div class="chips">${modChips(bl.bonus)}</div>` : ''}`)}${row('Former trade', `<b>${esc(pro.name)}</b> <small>${esc(pro.desc)}</small>`)}</div>
           ${c.mods ? '' : '<p class="small">This character was created before version 2.0, so bloodline, blessing, curse and relic are part of the story but do not change the saved stats.</p>'}
         </div>
 
         <div class="pane" data-pane="destiny">
           <div class="quad"><div class="panel q" style="--c:${aff[0].color}"><small>Hidden potential</small><b>${P.overall}<em>/100</em></b><span>current power says nothing about this number</span></div>
-            <div class="panel q"><small>Growth rate</small><b class="word">${P.growth}</b><span>how quickly training pays off</span></div>
+            <div class="panel q"><small>Growth rate</small><b class="word">${esc(P.growth)}</b><span>how quickly training pays off</span></div>
             <div class="panel q"><small>Awakening chance</small><b>${P.awakening}<em>%</em></b><span>odds of a breakthrough in a crisis</span></div>
-            <div class="panel q" style="--c:${D.RANKS.find((r) => r.key === P.ceiling).color}"><small>Rank ceiling</small><b>${P.ceiling}</b><span>the highest rank they could ever reach</span></div></div>
+            <div class="panel q" style="--c:${D.RANKS.find((r) => r.key === P.ceiling).color}"><small>Rank ceiling</small><b>${esc(P.ceiling)}</b><span>the highest rank they could ever reach</span></div></div>
           <div class="panel"><div class="lbl">Now, and the most they could become (comparison scale 1–100)</div>${S.map((k) => `<div class="pbar" style="--c:${D.STAT_INFO[k].color}"><span>${D.STAT_INFO[k].icon} ${statName(k)}</span><div class="track"><i class="capfill" style="width:${P.stats[k]}%"></i><i class="now" style="width:${F.score(c.stats[k])}%"></i></div><b>${F.score(c.stats[k])} → ${P.stats[k]}</b></div>`).join('')}</div>
           <div class="panel"><div class="lbl">Evolution of the race</div>${evo(p.race.name, c.evolution.race)}<div class="lbl" style="margin-top:12px">Advancement of the class</div>${evo(p.cls.name, c.evolution.cls)}
-            <p class="small">${c.evolution.next ? `Next step: <b>${esc(c.evolution.next.race)}</b> or <b>${esc(c.evolution.next.cls)}</b>. Condition: ${esc(c.evolution.next.condition)}. Their potential opens ${c.evolution.reach} of 3 stages.` : 'No awakening is foreseen: their potential is too low to open the first stage. Fate has been wrong before.'}</p></div>
-          <div class="panel hidden-trait"><div class="lbl">Hidden trait</div>${c.revealed ? `<b>${hid.name}</b><p>${hid.desc}</p><p class="lim">${hid.unlock}</p>` : '<p>Something about this soul is not written on the surface.</p><button class="btn" id="revealHidden">Reveal the hidden trait</button>'}</div>
+            <p class="small">${c.evolution.next ? `Next step: <b>${esc(c.evolution.next.race)}</b> or <b>${esc(c.evolution.next.cls)}</b>. Condition: ${esc(c.evolution.next.condition)}. Their potential opens ${c.evolution.reach} of 3 stages.` : c.evolution.reach > 0 ? `All ${c.evolution.reach} foreseeable stages within their potential have already been reached.` : 'No awakening is foreseen: their potential is too low to open the first stage. Fate has been wrong before.'}</p></div>
+          <div class="panel hidden-trait"><div class="lbl">Hidden trait</div>${c.revealed ? `<b>${esc(hid.name)}</b><p>${esc(hid.desc)}</p><p class="lim">${esc(hid.unlock)}</p>` : '<p>Something about this soul is not written on the surface.</p><button class="btn" id="revealHidden">Reveal the hidden trait</button>'}</div>
           ${c.threads.map((t) => `<div class="thread"><b>Fate Thread — ${esc(t.name)}</b><p>${esc(t.desc)}</p></div>`).join('')}
         </div>
 
         <div class="pane" data-pane="lore">
           <div class="panel story">${esc(c.story)}</div>
-          <div class="panel kvs">${row('Personality', c.persona.traits.map((t) => `<span class="chip">${t}</span>`).join(' '))}${row('Motivation', cap(c.persona.motive) + '.')}${row('Flaw', `${c.gender === 'male' ? 'He' : 'She'} ${c.persona.flaw}.`)}
-            ${row('Known for', `The time ${c.gender === 'male' ? 'he' : 'she'} ${c.persona.incident}.`)}${row('Reputation', c.persona.reputation)}${row('Current objective', c.persona.objective)}
-            ${row('Allegiance', `<b>${fac.name}</b> <small>${fac.kind}. ${fac.desc}</small>`)}${row('Lifespan', cat.life)}
-            ${row('Titles earned', c.earned.length ? c.earned.map((id) => `<span class="chip pri">${K.TITLES.find((t) => t.id === id).name}</span>`).join(' ') : 'None yet')}</div>
+          <div class="panel kvs">${row('Personality', c.persona.traits.map((t) => `<span class="chip">${esc(t)}</span>`).join(' '))}${row('Motivation', esc(cap(c.persona.motive)) + '.')}${row('Flaw', `${c.gender === 'male' ? 'He' : 'She'} ${esc(c.persona.flaw)}.`)}
+            ${row('Known for', `The time ${c.gender === 'male' ? 'he' : 'she'} ${esc(c.persona.incident)}.`)}${row('Reputation', esc(c.persona.reputation))}${row('Current objective', esc(c.persona.objective))}
+            ${row('Allegiance', `<b>${esc(fac.name)}</b> <small>${esc(fac.kind)}. ${esc(fac.desc)}</small>`)}${row('Lifespan', esc(cat.life))}
+            ${row('Titles earned', c.earned.length ? c.earned.map((id) => `<span class="chip pri">${esc(K.TITLES.find((t) => t.id === id).name)}</span>`).join(' ') : 'None yet')}</div>
           <div class="chips">${W.WHEELS.map((w) => `<span class="pick" style="${rarVar(p[w.key])}"><small>${w.title} · ${W.rarityOf(p[w.key]).name}</small><b>${esc(p[w.key].name)}</b></span>`).join('')}</div>
         </div>
 
@@ -491,10 +577,19 @@
     $('#ownArtFile').onchange = async (e) => { const file = e.target.files[0]; if (!file || !file.type.startsWith('image/')) return;
       await Portraits.put(c.id, file); const u = blobUrls.get(c.id); if (u) URL.revokeObjectURL(u); blobUrls.delete(c.id); c.ownArt = true; saveArchive(); summon(c, false); };
     $('#copyPrompt').onclick = async () => { try { await navigator.clipboard.writeText(prompt2(c)); $('#copyPrompt').textContent = 'Copied'; } catch (err) { const r = document.createRange(); r.selectNodeContents($('#promptText')); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); $('#copyPrompt').textContent = 'Selected — press Ctrl+C'; } };
-    $('#styleSel').onchange = (e) => { settings.style = e.target.value; store.set('wof.settings', settings); $('#promptText').textContent = prompt2(c); if (settings.key && settings.ai && !c.ownArt) summon(c, true); };
+    $('#styleSel').onchange = (e) => { settings.style = e.target.value; store.set('wof.settings', settings); $('#promptText').textContent = prompt2(c); if (settings.ai && !c.ownArt) summon(c, true); };
     if ($('#revealHidden')) $('#revealHidden').onclick = () => { c.revealed = true; saveArchive(); sfx.land(3); showCard(c); };
     $('#againBtn').onclick = () => { go('home'); $('#nameInput').focus(); };
-    $('#toArenaBtn').onclick = () => { go('arena'); $('#fighterA').value = c.id; };
+    $('#toArenaBtn').onclick = () => {
+      if (!archive.some((a) => a.id === c.id)) rivals.set(c.id, c);
+      go('arena');
+      if (!$(`option[value="${c.id}"]`, $('#fighterA'))) {
+        const opt = document.createElement('option');
+        opt.value = c.id; opt.textContent = `${c.name} — ${c.rank} · ${c.picks.race} ${c.picks.cls}`;
+        $('#fighterA').prepend(opt);
+      }
+      $('#fighterA').value = c.id;
+    };
     $('#keepBtn').onclick = () => { if (archive.some((a) => a.id === c.id)) { archive = archive.filter((a) => a.id !== c.id); } else archive.unshift(c); saveArchive(); showCard(c); };
     if (fanfare) { sfx.rank(c.rankIndex); const b = tcg.getBoundingClientRect(); burst(b.left + b.width / 2, b.top + b.height / 3, rank.color, 60 + c.rankIndex * 30); }
     summon(c, false);
@@ -502,20 +597,30 @@
 
   // ---------- download the card as a picture ----------
   function saveFile(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
+  function drawCover(x, img, dx, dy, dw, dh) {
+    const ir = img.naturalWidth / img.naturalHeight, dr = dw / dh;
+    let sx = 0, sy = 0, sw = img.naturalWidth, sh = img.naturalHeight;
+    if (ir > dr) { sw = sh * dr; sx = (img.naturalWidth - sw) / 2; }
+    else { sh = sw / dr; sy = (img.naturalHeight - sh) / 2; }
+    x.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
+  }
   function downloadCard(c) {
     const cv = document.createElement('canvas'), x = cv.getContext('2d'), rank = D.RANKS[c.rankIndex];
+    const r8 = K.RARITY8.find((r) => r.key === c.rarity.key), aff = F.AFF[c.affinities[0]];
     cv.width = 720; cv.height = 1100;
     let g = x.createLinearGradient(0, 0, 720, 1100); g.addColorStop(0, '#ffffff'); g.addColorStop(0.12, rank.color); g.addColorStop(0.5, '#15121f'); g.addColorStop(0.88, rank.color); g.addColorStop(1, '#ffffff');
     x.fillStyle = g; x.beginPath(); x.roundRect(0, 0, 720, 1100, 34); x.fill();
     x.save(); x.beginPath(); x.roundRect(18, 18, 684, 1064, 22); x.clip(); x.fillStyle = '#07060d'; x.fillRect(0, 0, 720, 1100);
     const img = $('#portrait'), art = document.createElement('canvas');
-    if (current === c && img && img.classList.contains('show') && img.naturalWidth) x.drawImage(img, 18, 18, 684, 912); else { sigil(art, c, 684); x.drawImage(art, 18, 18); }
+    if (current === c && img && img.classList.contains('show') && img.naturalWidth) drawCover(x, img, 18, 18, 684, 912); else { sigil(art, c, 684); x.drawImage(art, 18, 18); }
     g = x.createLinearGradient(0, 700, 0, 940); g.addColorStop(0, 'rgba(7,6,13,0)'); g.addColorStop(1, 'rgba(7,6,13,1)'); x.fillStyle = g; x.fillRect(0, 700, 720, 240);
-    x.textBaseline = 'alphabetic'; x.fillStyle = '#fff'; x.font = '700 44px Cinzel, Georgia, serif'; x.fillText(c.name, 44, 880, 632);
-    x.fillStyle = rank.color; x.font = '700 28px Cinzel, Georgia, serif'; x.fillText(c.epithet, 44, 918, 632);
-    x.fillStyle = '#c9c3df'; x.font = '500 22px Inter, system-ui, sans-serif'; x.fillText(c.subtitle + ' · ' + c.picks.talent, 44, 962, 632);
+    x.textBaseline = 'alphabetic';
+    x.fillStyle = r8.color; x.font = '700 18px Inter, system-ui, sans-serif'; x.fillText(`${'★'.repeat(r8.stars)} ${r8.name.toUpperCase()}`, 44, 838, 632);
+    x.fillStyle = '#fff'; x.font = '700 44px Cinzel, Georgia, serif'; x.fillText(c.name, 44, 882, 632);
+    x.fillStyle = rank.color; x.font = '700 26px Cinzel, Georgia, serif'; x.fillText(c.epithet, 44, 918, 632);
+    x.fillStyle = '#c9c3df'; x.font = '500 20px Inter, system-ui, sans-serif'; x.fillText(`${c.identity} · Lv.${c.level} · Guild ${c.guild.key} · ${aff.name}`, 44, 960, 632);
     S.forEach((k, i) => { const bx = 44 + i * 80; x.fillStyle = D.STAT_INFO[k].color; x.font = '700 16px Inter, system-ui, sans-serif'; x.fillText(k, bx, 1010); x.fillStyle = '#fff'; x.font = '700 26px Cinzel, Georgia, serif'; x.fillText(c.stats[k], bx, 1044, 74); });
-    x.fillStyle = '#8f89a8'; x.font = '500 14px Inter, system-ui, sans-serif'; x.fillText('WHEEL OF FATE' + (c.pure ? '  ·  PURE FATE' : ''), 44, 1070);
+    x.fillStyle = '#8f89a8'; x.font = '500 14px Inter, system-ui, sans-serif'; x.fillText('WHEEL OF FATE 2.0' + (c.pure ? '  ·  PURE FATE' : ''), 44, 1070);
     x.restore();
     x.fillStyle = rank.color; x.beginPath(); x.roundRect(40, 40, 96, 96, 22); x.fill(); x.strokeStyle = 'rgba(255,255,255,.8)'; x.lineWidth = 3; x.stroke();
     x.fillStyle = '#0b0a14'; x.textAlign = 'center'; x.font = `900 ${rank.key.length > 2 ? 34 : 48}px Cinzel, Georgia, serif`; x.fillText(rank.key, 88, 106);
@@ -523,20 +628,32 @@
     x.fillStyle = '#9d97b8'; x.font = '600 13px Inter, system-ui, sans-serif'; x.fillText('POWER', 664, 64); x.fillStyle = '#e8c87a'; x.font = '700 30px Cinzel, Georgia, serif'; x.fillText(c.power.toLocaleString(), 664, 98);
     cv.toBlob((b) => b && saveFile(b, `${c.name.replace(/[^\w-]+/g, '_') || 'character'}-wheel-of-fate.png`), 'image/png');
   }
-  $('#exportBtn').addEventListener('click', () => saveFile(new Blob([JSON.stringify({ app: 'wheel-of-fate', version: 2, characters: archive }, null, 1)], { type: 'application/json' }), 'wheel-of-fate-souls.json'));
+  const blobToDataUrl = (blob) => new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => res(null); fr.readAsDataURL(blob); });
+  $('#exportBtn').addEventListener('click', async () => {
+    const portraits = {};
+    for (const c of archive) { const b = await Portraits.get(c.id); if (b) { const d = await blobToDataUrl(b); if (d) portraits[c.id] = d; } }
+    saveFile(new Blob([JSON.stringify({ app: 'wheel-of-fate', version: 2, characters: archive, portraits }, null, 1)], { type: 'application/json' }), 'wheel-of-fate-souls.json');
+  });
   $('#importBtn').addEventListener('click', () => $('#importFile').click());
   $('#importFile').addEventListener('change', async (e) => {
     const file = e.target.files[0]; e.target.value = '';
     if (!file) return;
-    let added = 0;
+    let added = 0, skipped = 0;
     try {
-      const data = JSON.parse(await file.text()), list = Array.isArray(data) ? data : data.characters;
-      list.forEach((c) => {
+      const data = JSON.parse(await file.text()), list = Array.isArray(data) ? data : data.characters, pMap = (!Array.isArray(data) && data.portraits) || {};
+      if (!Array.isArray(list)) throw new Error('bad');
+      for (const c of list) {
         const ok = c && typeof c.id === 'string' && typeof c.name === 'string' && c.picks && c.stats && W.WHEELS.every((w) => W.find(w.pool, c.picks[w.key])) && S.every((k) => c.stats[k] > 0) && D.RANKS[c.rankIndex];
-        if (ok && !archive.some((a) => a.id === c.id)) { c.name = c.name.slice(0, 20); F.upgrade(c); archive.push(c); added++; }
-      });
+        if (ok && !archive.some((a) => a.id === c.id)) {
+          c.name = c.name.slice(0, 20); F.upgrade(c); archive.push(c); added++;
+          if (typeof pMap[c.id] === 'string' && pMap[c.id].startsWith('data:image/')) {
+            try { const b = await (await fetch(pMap[c.id])).blob(); await Portraits.put(c.id, b); } catch (err) { /* ignore invalid portrait */ }
+          }
+        } else skipped++;
+      }
     } catch (err) { alert('That file is not a Wheel of Fate save.'); return; }
-    saveArchive(); renderArchive(); alert(added ? `${added} soul${added > 1 ? 's' : ''} joined the hall.` : 'Nothing new in that file.');
+    saveArchive(); renderArchive();
+    alert(added ? `${added} soul${added > 1 ? 's' : ''} joined the hall${skipped ? ` (${skipped} already present or invalid)` : ''}.` : 'Nothing new in that file.');
   });
 
   // ---------- archive ----------
@@ -550,17 +667,16 @@
     if (sort === 'power') list.sort((a, b) => b.power - a.power); else if (sort === 'name') list.sort((a, b) => a.name.localeCompare(b.name));
     const grid = $('#archiveGrid');
     if (!list.length) { grid.innerHTML = '<p class="empty-note">No souls yet. Spin the wheel and your characters will gather here.</p>'; return; }
-    grid.innerHTML = list.map((c) => `<div class="tile" role="button" tabindex="0" data-id="${c.id}" style="--rank:${D.RANKS[c.rankIndex].color}"><span class="tr">${c.rank}</span>
-      <button class="del" data-del="${c.id}" title="Delete" aria-label="Delete ${esc(c.name)}">✕</button>
-      <div class="tile-in"><div class="th"></div><div class="cap"><b>${esc(c.name)}</b><span>${esc(c.picks.race)} ${esc(c.picks.cls)} · ${c.power.toLocaleString()}${record(c) ? ' · ' + record(c) : ''}</span></div></div></div>`).join('');
-    $$('.tile', grid).forEach((t) => thumb($('.th', t), archive.find((a) => a.id === t.dataset.id), 300));
+    grid.innerHTML = list.map((c) => `<div class="tile" style="--rank:${D.RANKS[c.rankIndex].color}"><span class="tr">${c.rank}</span>
+      <button type="button" class="del" data-del="${c.id}" title="Delete" aria-label="Delete ${esc(c.name)}">✕</button>
+      <button type="button" class="tile-in" data-id="${c.id}" aria-label="View ${esc(c.name)}"><div class="th"></div><div class="cap"><b>${esc(c.name)}</b><span>${esc(c.picks.race)} ${esc(c.picks.cls)} · ${c.power.toLocaleString()}${record(c) ? ' · ' + record(c) : ''}</span></div></button></div>`).join('');
+    $$('.tile-in', grid).forEach((t) => thumb($('.th', t), archive.find((a) => a.id === t.dataset.id), 300));
   }
   $('#archiveGrid').addEventListener('click', (e) => {
     const del = e.target.closest('[data-del]');
     if (del) { const c = archive.find((a) => a.id === del.dataset.del); if (c && confirm(`Delete ${c.name} forever?`)) { archive = archive.filter((a) => a !== c); Portraits.del(c.id); saveArchive(); renderArchive(); } return; }
-    const tile = e.target.closest('.tile'); if (tile) showCard(archive.find((a) => a.id === tile.dataset.id));
+    const tile = e.target.closest('.tile-in[data-id]'); if (tile) showCard(archive.find((a) => a.id === tile.dataset.id));
   });
-  $('#archiveGrid').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.classList.contains('tile')) e.target.click(); });
   $('#archiveSort').addEventListener('change', renderArchive);
 
   // ---------- arena ----------
@@ -573,7 +689,7 @@
     a.innerHTML = opts + rnd; b.innerHTML = rnd + opts;
     if (av && $(`option[value="${av}"]`, a)) a.value = av; if (bv && $(`option[value="${bv}"]`, b)) b.value = bv;
   }
-  const fighter = (id) => { if (id !== '?') return archive.find((c) => c.id === id); const c = F.generate(NAMES[Math.floor(rng() * NAMES.length)], rng); rivals.set(c.id, c); return c; };
+  const fighter = (id) => { if (id !== '?') return archive.find((c) => c.id === id) || rivals.get(id); const c = F.generate(NAMES[Math.floor(rng() * NAMES.length)], rng); rivals.set(c.id, c); return c; };
   function tally(win, lose) { // only saved characters keep a record
     if (archive.includes(win)) win.wins = (win.wins || 0) + 1;
     if (archive.includes(lose)) lose.losses = (lose.losses || 0) + 1;
@@ -631,12 +747,19 @@
     $('#startFight').onclick = () => runFight(A, B);
     if (start) runFight(A, B);
   }
+  async function loadImg(id) {
+    const url = await cachedUrl(id);
+    if (!url) return null;
+    return new Promise((res) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = url; });
+  }
   async function runFight(A, B) {
     const my = ++fightToken, res = F.battle(A, B, rng), box = $('#fightBox'), go2 = $('#startFight'); go2.disabled = true;
     const hp = (c, k) => `<div class="panel fighter slim" id="f${k}" style="--rank:${D.RANKS[c.rankIndex].color}"><div><h4>${esc(c.name)} <small>${esc(c.identity)}</small></h4><div class="hp"><i></i></div><small class="hpn"></small></div></div>`;
     box.innerHTML = `<div class="battle-wrap"><canvas id="battleCv" aria-label="Animated battle between ${esc(A.name)} and ${esc(B.name)}"></canvas><button class="btn skip" id="skipBtn">Skip ⏭</button></div>
       <div class="duel">${hp(A, 'A')}${hp(B, 'B')}</div><div class="panel battle-log" id="blog" aria-live="polite"></div><div id="verdict"></div>`;
-    const st = new V.Stage($('#battleCv'), A, B), log = $('#blog'); let fast = calm;
+    const [imgA, imgB] = await Promise.all([loadImg(A.id), loadImg(B.id)]);
+    if (my !== fightToken || view !== 'arena') return;
+    const st = new V.Stage($('#battleCv'), A, B, { a: imgA, b: imgB }), log = $('#blog'); let fast = calm;
     $('#skipBtn').onclick = () => { fast = true; };
     const bars = (l) => { $('#fA .hp i').style.width = (100 * l.a / l.am) + '%'; $('#fB .hp i').style.width = (100 * l.b / l.bm) + '%';
       $('#fA .hpn').textContent = `${l.a} / ${l.am} HP${l.as ? ` · shield ${l.as}` : ''}`; $('#fB .hpn').textContent = `${l.b} / ${l.bm} HP${l.bs ? ` · shield ${l.bs}` : ''}`; };
@@ -721,7 +844,7 @@
     $('#codexList').innerHTML = shown.map((r, i) => `<div class="crow ${r.detail ? 'more' : ''}" data-i="${i}" style="--rar:${r.color || '#e8c87a'}" ${r.detail ? 'role="button" tabindex="0"' : ''}><b>${esc(r.name)}</b><span class="r">${esc(r.tag)}</span><span class="o">${esc(r.meta)}</span><span>${esc(r.sum)}</span></div>${r.detail && codexOpen === r.name ? `<div class="cdetail">${r.detail}</div>` : ''}`).join('')
       || '<p class="empty-note">Nothing by that name is written in the codex.</p>';
     $('#codexList').dataset.count = shown.length;
-    $$('#codexList .crow.more').forEach((el) => { el.onclick = () => { const name = shown[+el.dataset.i].name; codexOpen = codexOpen === name ? null : name; renderCodex(); }; el.onkeydown = (e) => { if (e.key === 'Enter') el.click(); }; });
+    $$('#codexList .crow.more').forEach((el) => { el.onclick = () => { const name = shown[+el.dataset.i].name; codexOpen = codexOpen === name ? null : name; renderCodex(); }; el.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.click(); } }; });
   }
   $('#codexTabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) { codexTab = b.dataset.tab; codexOpen = null; $('#codexFilter').value = ''; renderCodex(); } });
   $('#codexSearch').addEventListener('input', renderCodex);
@@ -752,6 +875,7 @@
     return { locks, gender: s.gender, sub: s.sub, weapon: s.weapon, bloodline: s.bloodline, affinities: [s.aff1, s.aff2].filter(Boolean), abilities: [...new Set([s.ab1, s.ab2, s.ab3, s.ab4].filter(Boolean))] }; };
   function openBuilder(mode) { build = { mode, sel: build.mode === mode ? build.sel : {} }; go('builder'); renderBuilder(); }
   function renderBuilder() {
+    const activeKey = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.k;
     const custom = build.mode === 'custom', sel = build.sel, fields = BUILD_FIELDS.filter((f) => custom || !f[3]);
     $('#builderTitle').textContent = custom ? 'Custom Fate' : 'Guided Fate';
     $('#builderTag').textContent = custom ? 'Choose as much or as little as you like. Whatever you leave on “Leave to fate” is rolled at random, and strange combinations are welcome: an undead paladin or a slime sword saint simply earns an unusual destiny.'
@@ -766,6 +890,7 @@
     $('#builderForm').innerHTML = group(custom ? 'Who they are' : 'Lock any of these', ['gender', 'race', 'cls', 'origin', 'talent', 'alignment']) +
       (custom ? group('Training', ['sub', 'weapon']) + group('Blood and magic', ['bloodline', 'aff1', 'aff2']) + group('Abilities', ['ab1', 'ab2', 'ab3', 'ab4']) : '');
     $$('#builderForm select[data-k]').forEach((s) => (s.onchange = () => { const k = s.dataset.k; if (s.value) sel[k] = s.value; else delete sel[k]; if (k === 'cls') { delete sel.sub; delete sel.weapon; } renderBuilder(); }));
+    if (activeKey) { const refocus = $(`#builderForm select[data-k="${activeKey}"]`); if (refocus) refocus.focus(); }
     const text = (key) => { const f = BUILD_FIELDS.find((x) => x[0] === key), o = (f[2](sel) || []).find((x) => x[0] === sel[key]); return o ? o[1].split(' — ')[0] : sel[key]; };
     const chosen = fields.filter((f) => sel[f[0]]), free = fields.filter((f) => !sel[f[0]] && f[2](sel));
     let preview = '';
@@ -776,12 +901,13 @@
       <div class="lbl">Left to fate (${free.length})</div><div class="chips">${free.map((f) => `<span class="chip">🎲 ${f[1]}</span>`).join('')}<span class="chip">🎲 Stats, potential, relics, destiny</span></div>
       ${preview}
       <div class="bsum-go">${custom ? '<button class="btn gold big" id="buildGo">Forge this fate</button>' : `<button class="btn gold big" id="buildGo">${WHEEL_KEYS.every((k) => sel[k]) ? 'Forge this fate' : 'Spin the other wheels'}</button><button class="btn ghost" id="buildQuick">⚡ Skip the spins</button>`}
-        ${chosen.length ? '<button class="btn" id="buildClear">Clear all</button>' : ''}</div>`;
+        ${chosen.length ? '<button class="btn" id="buildClear">Clear all</button>' : ''}<button class="btn ghost" id="buildBack">← Back</button></div>`;
     $$('#builderSum [data-clear]').forEach((b) => (b.onclick = () => { delete sel[b.dataset.clear]; if (b.dataset.clear === 'cls') { delete sel.sub; delete sel.weapon; } renderBuilder(); }));
     const instant = () => { const c = F.generate(nameNow(), rng, buildOpts()); c.mode = build.mode; forge(c); };
     $('#buildGo').onclick = () => (custom ? instant() : startRun(nameNow(), buildOpts(), 'guided'));
     if ($('#buildQuick')) $('#buildQuick').onclick = instant;
     if ($('#buildClear')) $('#buildClear').onclick = () => { build.sel = {}; renderBuilder(); };
+    $('#buildBack').onclick = () => go('home');
   }
   $('#randName').addEventListener('click', () => { $('#nameInput').value = NAMES[Math.floor(rng() * NAMES.length)]; });
   const nameNow = () => $('#nameInput').value.trim().slice(0, 20) || NAMES[Math.floor(rng() * NAMES.length)];
@@ -794,9 +920,22 @@
 
   const dlg = $('#settings');
   const syncSound = () => { $('#soundBtn').textContent = settings.sound ? '🔊' : '🔇'; };
-  $('#settingsBtn').addEventListener('click', () => { $('#setSound').checked = settings.sound; $('#setAi').checked = settings.ai; $('#setStyle').value = settings.style; $('#setKey').value = settings.key; dlg.showModal(); });
+  const syncProviderUi = () => {
+    const p = $('#setProvider').value;
+    $('#setKeyRow').hidden = p === 'puter';
+    $('#keyHint').innerHTML = p === 'pollinations'
+      ? 'Create a key at <a href="https://enter.pollinations.ai/keys" target="_blank" rel="noopener">enter.pollinations.ai/keys</a> or leave blank for the free endpoint. Stored only in this browser.'
+      : 'Optional — leave blank to use the free anonymous key, or paste a free <a href="https://aihorde.net/register" target="_blank" rel="noopener">AI Horde</a> key to avoid shared rate limits. Stored only in this browser.';
+  };
+  $('#setProvider').addEventListener('change', syncProviderUi);
+  $('#settingsBtn').addEventListener('click', () => {
+    $('#setSound').checked = settings.sound; $('#setAi').checked = settings.ai; $('#setStyle').value = settings.style;
+    $('#setProvider').value = ['horde', 'puter', 'pollinations'].includes(settings.provider) ? settings.provider : 'horde'; $('#setKey').value = settings.key;
+    syncProviderUi(); dlg.showModal();
+  });
   dlg.addEventListener('close', () => {
-    settings.sound = $('#setSound').checked; settings.ai = $('#setAi').checked; settings.style = $('#setStyle').value; settings.key = $('#setKey').value.trim();
+    settings.sound = $('#setSound').checked; settings.ai = $('#setAi').checked; settings.style = $('#setStyle').value;
+    settings.provider = $('#setProvider').value; settings.key = $('#setKey').value.trim();
     store.set('wof.settings', settings); syncSound();
     if (view === 'card' && current) summon(current, false);
   });

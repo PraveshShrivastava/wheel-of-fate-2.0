@@ -74,7 +74,7 @@
       </div>
       <p class="hint">Press <kbd>Space</kbd> to spin</p>
     </div>
-    <aside class="result panel" id="result"></aside>
+    <aside class="result panel" id="result" aria-live="polite"></aside>
   </section>
 
   <!-- FORGE -->
@@ -85,7 +85,7 @@
       <p id="forgeSub"></p>
     </div>
     <div class="forge-table panel" id="forgeRows"></div>
-    <div id="forgeThreads" class="threads"></div>
+    <div id="forgeThreads" class="threads" aria-live="polite"></div>
     <div class="forge-foot"><button id="revealBtn" class="btn gold big" disabled>Reveal Destiny</button></div>
   </section>
 
@@ -132,6 +132,13 @@
     <h3>Settings</h3>
     <label class="row"><input type="checkbox" id="setSound"> Sound effects</label>
     <label class="row"><input type="checkbox" id="setAi"> Paint an AI portrait for every character</label>
+    <label>Image provider
+      <select id="setProvider">
+        <option value="horde">AI Horde (free, no key needed)</option>
+        <option value="puter">Puter.js (free monthly credits, sign-in)</option>
+        <option value="pollinations">Pollinations (original / key)</option>
+      </select>
+    </label>
     <label>Portrait style
       <select id="setStyle">
         <option value="painting">Dark fantasy painting</option>
@@ -141,9 +148,8 @@
         <option value="pixel">Pixel art</option>
       </select>
     </label>
-    <label>Image key <small>Portraits are painted by Pollinations. Create a key at
-      <a href="https://enter.pollinations.ai/keys" target="_blank" rel="noopener">enter.pollinations.ai/keys</a> and paste it here. It is stored only in this browser. Without a key every character is painted by the built-in fate engine instead. You can also give any character your own artwork from its profile.</small>
-      <input type="password" id="setKey" placeholder="paste your key" autocomplete="off">
+    <label id="setKeyRow">Image key <small id="keyHint"></small>
+      <input type="password" id="setKey" placeholder="paste your key (optional)" autocomplete="off">
     </label>
     <div class="settings-foot">
       <button type="button" id="wipeBtn" class="btn danger">Erase archive</button>

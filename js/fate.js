@@ -111,7 +111,9 @@
     const racePath = K.RACE_PATHS[p.race.name] || cat.evo.map((s) => s.replace('{r}', p.race.name));
     const clsPath = K.CLASS_PATHS[p.cls.name] || kit.path;
     const conds = [`Reach level ${Math.min(100, c.level + 15)} and guild rank ${K.GUILD[Math.min(8, Math.max(1, c.rankIndex + 1))].key}`, 'Survive a battle against a clearly stronger foe', `Complete a trial of ${aff.name.toLowerCase()} that has killed everyone before them`];
-    c.evolution = { race: racePath, cls: clsPath, reach: stages, next: stages ? { race: racePath[0], cls: clsPath[0], condition: conds[0] } : null, conditions: conds };
+    const doneStages = c.rankIndex >= 6 ? 2 : c.rankIndex >= 4 ? 1 : 0;
+    const nextStage = stages > doneStages ? doneStages : -1;
+    c.evolution = { race: racePath, cls: clsPath, reach: stages, next: nextStage >= 0 ? { race: racePath[nextStage], cls: clsPath[nextStage], condition: conds[nextStage] } : null, conditions: conds };
     const tags0 = tagsOf(c);
     const forms = K.TRANSFORMS.filter((t) => (t.kits.includes(p.cls.kit) || t.kits.includes('any')) && tags0.has(t.tag));
     c.transform = forms.length && rng() < 0.35 ? choice(forms, rng).id : null;
@@ -215,13 +217,28 @@
 
   // ---------- battle ----------
   const COOLDOWN = { strike: 2, barrage: 2, nuke: 4, drain: 3, control: 4, summon: 3, guard: 3, heal: 3, buff: 4, evade: 3 };
+  const MP_COST = { strike: 12, barrage: 14, nuke: 26, drain: 16, control: 16, summon: 20, guard: 12, heal: 18, buff: 14, evade: 12 };
   const affEdge = (a, b) => { const A = AFF[a], t = tagOf(b); return A.beats.map(tagOf).includes(t) ? 1.25 : A.loses.map(tagOf).includes(t) ? 0.8 : 1; };
+  const affEdgeAll = (aList, bList, hybrid) => {
+    let mult = affEdge(aList[0], bList[0]);
+    if (aList[1]) { const e2 = affEdge(aList[1], bList[0]); mult *= e2 > 1 ? 1.1 : e2 < 1 ? 0.92 : 1; }
+    if (bList[1]) { const e3 = affEdge(aList[0], bList[1]); mult *= e3 > 1 ? 1.08 : e3 < 1 ? 0.94 : 1; }
+    if (hybrid) mult *= 1.05;
+    return clamp(mult, 0.72, 1.4);
+  };
   function fighter(c) {
     upgrade(c);
     const p = W.picksOf(c), kit = K.KIT[p.cls.kit], abil = [...c.abilities.primary, ...c.abilities.secondary].map((id) => ABIL[id]);
+    const arm = K.ARMOR.find((a) => a.id === c.armor) || { weight: 'light', tier: 1 };
+    const armMit = arm.weight === 'heavy' ? 0.06 + arm.tier * 0.015 : arm.weight === 'medium' ? 0.03 + arm.tier * 0.01 : 0;
+    const armDodge = arm.weight === 'light' ? 0.03 : 0;
+    const maxMp = c.mp || (20 + c.stats.MAG * 5 + c.stats.INT * 2);
     const has = (k) => abil.some((a) => a.kind === k);
-    return { c, max: 60 + c.stats.VIT * 8, hp: 60 + c.stats.VIT * 8, atk: Math.max(c.stats.STR, c.stats.MAG) + 0.3 * Math.min(c.stats.STR, c.stats.MAG), magic: c.stats.MAG > c.stats.STR,
-      aff: c.affinities[0], color: AFF[c.affinities[0]].color, basic: { name: c.weapon, fx: kit.fx, kind: 'basic' }, moves: abil.filter((a) => COOLDOWN[a.kind]), cd: {},
+    return { c, max: 60 + c.stats.VIT * 8, hp: 60 + c.stats.VIT * 8, maxMp, mp: maxMp,
+      atk: Math.max(c.stats.STR, c.stats.MAG) + 0.3 * Math.min(c.stats.STR, c.stats.MAG), magic: c.stats.MAG > c.stats.STR,
+      aff: c.affinities[0], affs: c.affinities, hybrid: c.hybrid, color: AFF[c.affinities[0]].color,
+      armMit, armDodge, form: c.transform ? K.TRANSFORMS.find((t) => t.id === c.transform) : null, transformed: false,
+      basic: { name: c.weapon, fx: kit.fx, kind: 'basic' }, moves: abil.filter((a) => COOLDOWN[a.kind]), cd: {},
       regen: has('regen'), adapt: has('adapt') ? 0 : null, growth: has('growth') ? 0 : null, lucky: has('luck'), saved: false, shield: 0, buff: 0, evade: false, stun: false, minion: 0,
       tally: { dealt: 0, healed: 0, crits: 0, dodges: 0, blocks: 0, biggest: 0, biggestMove: '', stuns: 0 } };
   }
@@ -236,12 +253,14 @@
       const ms = me.c.stats, ys = you.c.stats, who = side(me), base = { who, fx: move.fx, color: me.color, move: move.name };
       if (you.evade) { you.evade = false; you.tally.dodges++; const back = Math.max(1, Math.round(you.atk * 0.8 * (0.8 + rng() * 0.4))); me.hp -= back; you.tally.dealt += back;
         say(`${you.c.name} was never where ${move.name} landed, and answers for ${back}.`, 'dodge', Object.assign({}, base, { result: 'counter', dmg: back })); return 0; }
-      const dodge = clamp(0.08 + 0.35 * (ys.AGI - ms.AGI) / (ys.AGI + ms.AGI), 0.03, 0.45);
+      const dodge = clamp(0.08 + you.armDodge + 0.35 * (ys.AGI - ms.AGI) / (ys.AGI + ms.AGI), 0.03, 0.48);
       if (rng() < dodge) { you.tally.dodges++; say(`${you.c.name} slips past ${move.name}.`, 'dodge', Object.assign({}, base, { result: 'dodge' })); return 0; }
       const crit = rng() < clamp(ms.LUK / (ms.LUK + 70) + (me.lucky ? 0.15 : 0), 0.04, 0.6);
-      let dmg = me.atk * mult * (0.7 + rng() * 0.6) * (1 + 0.3 * ms.CHA / (ms.CHA + 200)) * 1.1 * affEdge(me.aff, you.aff);
+      let dmg = me.atk * mult * (0.7 + rng() * 0.6) * (1 + 0.3 * ms.CHA / (ms.CHA + 200)) * 1.1 * affEdgeAll(me.affs, you.affs, me.hybrid);
+      if (me.transformed) dmg *= 1.2;
       if (me.buff > 0) dmg *= 1.3;
       if (me.growth != null) dmg *= 1 + me.growth;
+      if (you.armMit) dmg *= 1 - you.armMit;
       if (you.adapt != null) { dmg *= 1 - you.adapt; you.adapt = Math.min(0.4, you.adapt + 0.06); }
       if (crit) { dmg *= 2; me.tally.crits++; }
       dmg = Math.max(1, Math.round(dmg));
@@ -258,13 +277,19 @@
       const me = x.c.stats, you = y.c.stats, who = side(x);
       Object.keys(x.cd).forEach((k) => (x.cd[k] = Math.max(0, x.cd[k] - 1)));
       if (x.regen && x.hp < x.max) { const h = Math.round(x.max * 0.03); x.hp = Math.min(x.max, x.hp + h); x.tally.healed += h; }
+      x.mp = Math.min(x.maxMp, x.mp + Math.max(4, Math.round(x.maxMp * 0.08)));
+      if (x.form && !x.transformed && x.hp < x.max * 0.45) {
+        x.transformed = true;
+        x.shield += Math.round(x.max * 0.12);
+        say(`${x.c.name} awakens ${x.form.name}!`, 'crit', { who, fx: 'aura', color: x.color, move: x.form.name, result: 'buff' });
+      }
       if (x.growth != null) x.growth = Math.min(0.6, x.growth + 0.05);
       if (x.buff > 0) x.buff--;
       if (x.stun) { x.stun = false; say(`${x.c.name} is held fast and loses the moment.`, 'int', { who, result: 'stunned' }); [x, y] = [y, x]; continue; }
       const actions = rng() < 0.25 * me.INT / (me.INT + you.INT) ? 2 : 1;
       if (actions === 2) say(`${x.c.name} reads the fight and finds an opening for two moves.`, 'int', { who, result: 'read' });
       for (let i = 0; i < actions && y.hp > 0 && x.hp > 0; i++) {
-        const ready = x.moves.filter((m) => !x.cd[m.id]);
+        const ready = x.moves.filter((m) => !x.cd[m.id] && x.mp >= (MP_COST[m.kind] || 0));
         let mv = null;
         const heal = ready.find((m) => m.kind === 'heal'), guard = ready.find((m) => m.kind === 'guard');
         if (heal && x.hp < x.max * 0.45) mv = heal;
@@ -273,6 +298,7 @@
         if (!mv) { strike(x, y, 1, x.basic, x.magic ? 'casts through the' : 'strikes with the'); }
         else {
           x.cd[mv.id] = COOLDOWN[mv.kind];
+          x.mp = Math.max(0, x.mp - (MP_COST[mv.kind] || 0));
           const ev = { who, fx: mv.fx, color: x.color, move: mv.name };
           if (mv.kind === 'strike') strike(x, y, 1.5, mv);
           else if (mv.kind === 'nuke') strike(x, y, 2.3, mv, 'unleashes');
