@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wheel of Fate</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700;900&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<canvas id="sky" aria-hidden="true"></canvas>
+<canvas id="fx" aria-hidden="true"></canvas>
+
+<header class="top">
+  <button class="brand" data-go="home"><span class="brand-mark">☸</span> Wheel of Fate</button>
+  <nav>
+    <button data-go="archive">Archive <span id="archiveCount" class="count"></span></button>
+    <button data-go="arena">Arena</button>
+    <button data-go="codex">Codex</button>
+    <button id="soundBtn" title="Sound on/off" aria-label="Toggle sound">🔊</button>
+    <button id="settingsBtn" title="Settings" aria-label="Settings">⚙</button>
+  </nav>
+</header>
+
+<main>
+  <!-- HOME -->
+  <section id="home" class="view active">
+    <div class="hero">
+      <div class="hero-wheel" aria-hidden="true"><div class="hero-ring"></div><div class="hero-core">☸</div></div>
+      <h1>Wheel of Fate</h1>
+      <p class="tag">Five spins decide who you are. The dice decide how strong. Then fate gives you a bloodline, abilities, a destiny and a portrait.</p>
+      <div class="modes" role="group" aria-label="How to create your character">
+        <button type="button" class="mode on" data-mode="pure"><b>Pure Fate</b><span>Everything is left to the wheel.</span></button>
+        <button type="button" class="mode" data-mode="guided"><b>Guided Fate</b><span>Lock what you care about. Fate spins the rest.</span></button>
+        <button type="button" class="mode" data-mode="custom"><b>Custom Fate</b><span>Design the character. Anything left blank stays random.</span></button>
+      </div>
+      <form id="startForm" class="start">
+        <div class="name-box">
+          <input id="nameInput" maxlength="20" placeholder="Name your soul…" autocomplete="off" aria-label="Character name">
+          <button type="button" id="randName" title="Random name" aria-label="Random name">🎲</button>
+        </div>
+        <button class="btn gold big" type="submit">Begin Destiny</button>
+      </form>
+      <label class="defy-opt"><input type="checkbox" id="defyToggle"> Allow <b>Defy Fate</b> — two re-spins per character <small>(leave off for Pure Fate: what the wheel says, goes)</small></label>
+      <button id="quickBtn" class="btn ghost">⚡ Instant fate — skip the spins</button>
+      <div class="facts" id="homeFacts"></div>
+    </div>
+  </section>
+
+  <!-- GUIDED / CUSTOM FATE -->
+  <section id="builder" class="view">
+    <div class="page-head"><h2 id="builderTitle"></h2><p class="tag" id="builderTag"></p></div>
+    <div class="builder"><div id="builderForm" class="panel bform"></div><aside class="panel bsum" id="builderSum"></aside></div>
+  </section>
+
+  <!-- SPIN -->
+  <section id="spin" class="view">
+    <aside class="fate-log panel">
+      <h3 id="spinName"></h3>
+      <ol id="fateSlots"></ol>
+      <div class="defy-count">Defy Fate left: <b id="defyLeft">2</b></div>
+    </aside>
+    <div class="stage">
+      <div class="wheel-head">
+        <span class="step" id="wheelStep"></span>
+        <h2 id="wheelTitle"></h2>
+        <p id="wheelBlurb"></p>
+      </div>
+      <div class="wheel-wrap">
+        <div class="pointer" aria-hidden="true"></div>
+        <canvas id="wheel" width="1120" height="1120"></canvas>
+        <button id="spinBtn" class="hub">SPIN</button>
+      </div>
+      <p class="hint">Press <kbd>Space</kbd> to spin</p>
+    </div>
+    <aside class="result panel" id="result"></aside>
+  </section>
+
+  <!-- FORGE -->
+  <section id="forge" class="view">
+    <div class="forge-head">
+      <span class="step">The Forging</span>
+      <h2 id="forgeTitle"></h2>
+      <p id="forgeSub"></p>
+    </div>
+    <div class="forge-table panel" id="forgeRows"></div>
+    <div id="forgeThreads" class="threads"></div>
+    <div class="forge-foot"><button id="revealBtn" class="btn gold big" disabled>Reveal Destiny</button></div>
+  </section>
+
+  <!-- CARD -->
+  <section id="card" class="view"></section>
+
+  <!-- ARCHIVE -->
+  <section id="archive" class="view">
+    <div class="page-head">
+      <h2>Hall of Souls</h2>
+      <div class="head-tools"><button id="exportBtn" class="btn">⬆ Export souls</button><button id="importBtn" class="btn">⬇ Import</button><input type="file" id="importFile" accept=".json,application/json" hidden>
+      <select id="archiveSort" aria-label="Sort"><option value="new">Newest first</option><option value="power">Strongest first</option><option value="name">By name</option></select></div>
+    </div>
+    <div id="archiveGrid" class="grid"></div>
+  </section>
+
+  <!-- ARENA -->
+  <section id="arena" class="view">
+    <div class="page-head"><h2>Arena</h2><p class="tag">Compare any two souls side by side, then watch them fight. Battles are simulations: abilities, affinities, speed and luck all matter, not just total power.</p></div>
+    <div class="arena-pick panel">
+      <select id="fighterA" aria-label="First fighter"></select>
+      <span class="vs">VS</span>
+      <select id="fighterB" aria-label="Second fighter"></select>
+      <button id="compareBtn" class="btn">Compare</button>
+      <button id="fightBtn" class="btn gold">Fight</button>
+      <button id="tourneyBtn" class="btn">🏆 Tournament of all saved souls</button>
+    </div>
+    <div id="arenaStage"></div>
+  </section>
+
+  <!-- CODEX -->
+  <section id="codex" class="view">
+    <div class="page-head">
+      <h2>Codex of Fate</h2>
+      <div class="head-tools"><select id="codexFilter" aria-label="Filter the codex"></select><input id="codexSearch" placeholder="Search…" aria-label="Search the codex"></div>
+    </div>
+    <div class="tabs" id="codexTabs"></div>
+    <div id="codexList" class="codex-list panel"></div>
+  </section>
+</main>
+
+<dialog id="settings">
+  <form method="dialog" class="settings">
+    <h3>Settings</h3>
+    <label class="row"><input type="checkbox" id="setSound"> Sound effects</label>
+    <label class="row"><input type="checkbox" id="setAi"> Paint an AI portrait for every character</label>
+    <label>Portrait style
+      <select id="setStyle">
+        <option value="painting">Dark fantasy painting</option>
+        <option value="anime">Anime</option>
+        <option value="realistic">Cinematic realistic</option>
+        <option value="ink">Ink &amp; watercolour</option>
+        <option value="pixel">Pixel art</option>
+      </select>
+    </label>
+    <label>Image key <small>Portraits are painted by Pollinations. Create a key at
+      <a href="https://enter.pollinations.ai/keys" target="_blank" rel="noopener">enter.pollinations.ai/keys</a> and paste it here. It is stored only in this browser. Without a key every character is painted by the built-in fate engine instead. You can also give any character your own artwork from its profile.</small>
+      <input type="password" id="setKey" placeholder="paste your key" autocomplete="off">
+    </label>
+    <div class="settings-foot">
+      <button type="button" id="wipeBtn" class="btn danger">Erase archive</button>
+      <button class="btn gold" value="ok">Done</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="js/data.js"></script>
+<script src="js/engine.js"></script>
+<script src="js/codex.js"></script>
+<script src="js/anime-schema.js"></script>
+<script src="js/anime-a.js"></script>
+<script src="js/anime-b.js"></script>
+<script src="js/anime-c.js"></script>
+<script src="js/fate.js"></script>
+<script src="js/portrait.js"></script>
+<script src="js/visuals.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Wheel of Fate — portrait gallery</title>
+<style>
+  body { margin: 0; background: #0a0913; color: #ece8f7; font: 12px system-ui, sans-serif; }
+  #g { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; padding: 6px; }
+  figure { margin: 0; } canvas { width: 100%; display: block; border-radius: 8px; } figcaption { text-align: center; padding: 2px 0 4px; }
+</style>
+</head>
+<body>
+<div id="g"></div>
+<script src="../js/data.js"></script>
+<script src="../js/engine.js"></script>
+<script src="../js/portrait.js"></script>
+<script src="../js/codex.js"></script>
+<script src="../js/anime-schema.js"></script>
+<script src="../js/fate.js"></script>
+<script src="../js/visuals.js"></script>
+<script>
+  // ?set=1,2,3… shows a hand-picked page; no parameter shows random characters.
+  const SETS = [
+    ['Harpy|Gladiator|Honorable', 'Human|Doctor|Hero', 'Orc|Berserker|Outlaw', 'Archangel|King|Tyrant', 'Fallen Angel|Dark Knight|Villain', 'Elf|Archer|Neutral',
+      'Demon|Warlock|Calamity', 'Skeleton|Necromancer|Villain', 'Kitsune|Mage|Trickster', 'Dragon|Dragon Slayer|Hero', 'Slime|Chef|Saint', 'Vampire|Assassin|Villain'],
+    ['Dwarf|Blacksmith|Honorable', 'Catfolk|Thief|Trickster', 'Fairy|Bard|Hero', 'Death Knight|Knight|Tyrant', 'Phoenix|Priest|Saint', 'Oni|Samurai|Outlaw',
+      'Lich|Archmage|Calamity', 'Merfolk|Pirate|Wanderer', 'Golem|Guardian|Neutral', 'Fire Elemental|Pyromancer|Villain', 'Cosmic Entity|Fate Weaver|Neutral', 'Dryad|Druid|Saint'],
+    ['Rabbitfolk|Farmer|Honorable', 'Gorgon|Witch|Villain', 'Seraphim|Saint|Saint', 'Minotaur|Brawler|Outlaw', 'Unicorn|Cleric|Hero', 'Ghost|Detective|Neutral',
+      'Succubus|Idol|Trickster', 'Goblin|Gunslinger|Outlaw', 'Cyclops|Lumberjack|Honorable', 'Mummy|Emperor|Tyrant', 'Myconid|Herbalist|Hero', 'Frost Dragon|Cryomancer|Neutral'],
+  ];
+  const { WOF, WOF_ART } = window, set = +new URLSearchParams(location.search).get('set');
+  const list = SETS[set - 1] || Array.from({ length: 12 }, () => null);
+  list.forEach((spec, i) => {
+    let c;
+    if (spec) {
+      const [race, cls, al] = spec.split('|');
+      c = WOF2.generate('X', Math.random, { locks: { race, cls, alignment: al } });
+      c.seed = 1000 + i * 77 + set;
+    } else c = WOF2.generate('X', Math.random);
+    const f = document.createElement('figure'), cv = document.createElement('canvas');
+    f.appendChild(cv); f.insertAdjacentHTML('beforeend', `<figcaption>${c.gender} ${c.subtitle} · ${c.rank}<br>${WOF_VIS.sceneName(c)}</figcaption>`);
+    document.getElementById('g').appendChild(f);
+    WOF_VIS.art(cv, c, 300);
+  });
+</script>
+</body>
+</html>
